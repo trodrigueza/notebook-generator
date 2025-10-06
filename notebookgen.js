@@ -1,6 +1,9 @@
+#!/usr/bin/env node
+/* notebookgen.js - Tectonic-first build */
+
 const fs = require('fs')
 const path = require('path')
-const spawn = require('child_process').spawn
+const { spawn, spawnSync } = require('child_process')
 const through2 = require('through2')
 const tmp = require('tmp')
 const os = require('os')
@@ -18,20 +21,22 @@ const extensions = {
 }
 
 function walk (_path, depth) {
+  const DEFAULT_IGNORES = new Set(['.git','node_modules','build','dist','out','__pycache__','.venv','.idea','.vscode'])
   let ans = ''
   depth = Math.min(depth, section.length - 1)
   fs.readdirSync(_path).forEach(function (file) {
-    if (file.startsWith('.')) {
-      return // hidden directory
-    }
+    if (file.startsWith('.') && !extensions[path.extname(file)]) return
     const f = path.resolve(_path, file)
     const stat = fs.lstatSync(f)
     if (stat.isDirectory()) {
+      if (DEFAULT_IGNORES.has(file)) return
       ans += '\n' + section[depth] + file + '}\n' + walk(f, depth + 1)
     } else if (path.extname(f) in extensions) {
       ans += '\n' + section[depth] + file.split('.')[0] + '}\n'
       if (path.extname(f) !== '.tex') {
-        ans += `\\begin{lstlisting}[language=${extensions[path.extname(f)]}]\n` + fs.readFileSync(f) + '\\end{lstlisting}\n'
+        ans += `\\begin{lstlisting}[language=${extensions[path.extname(f)]}]\n` +
+               fs.readFileSync(f) +
+               '\\end{lstlisting}\n'
       } else {
         ans += fs.readFileSync(f)
       }
@@ -40,43 +45,61 @@ function walk (_path, depth) {
   return ans
 }
 
-/**
- * pdf must be generated twice in order to generate the table of contents.
- * According to some tests, in windows it must be generated 3 times.
- * */
-function genpdf (ans, texPath, tmpobj, iter) {
-  const tex = spawn('pdflatex', [
-    '-interaction=nonstopmode',
-    texPath
-  ], {
-    cwd: tmpobj.name,
-    env: process.env
-  })
+function normalizeUnixStyle (currentPath) {
+  if (os.type() === 'Windows_NT') return currentPath.replace(/\\/g, '/')
+  return currentPath
+}
 
-  tex.on('error', function (err) {
-    console.error(err)
-  })
+function hasCmd (cmd) {
+  if (process.platform === 'win32') {
+    return spawnSync('where', [cmd], { stdio: 'ignore' }).status === 0
+  }
+  return spawnSync('which', [cmd], { stdio: 'ignore' }).status === 0
+}
 
-  tex.on('exit', function (code, signal) {
-    const outputFile = texPath.split('.')[0] + '.pdf'
-    fs.access(outputFile, function (err) {
+function compilePDF (ans, texPath, tmpobj, engine) {
+  const cwd = tmpobj.name
+  const base = path.basename(texPath)
+  const outPDF = path.join(cwd, base.replace(/\.tex$/, '.pdf'))
+  const outLOG = path.join(cwd, base.replace(/\.tex$/, '.log'))
+
+  let cmd = (engine || 'tectonic').toLowerCase()
+  if (cmd === 'auto') cmd = hasCmd('tectonic') ? 'tectonic' : 'pdflatex'
+  if (!hasCmd(cmd)) {
+    console.error(`No se encontró el motor '${cmd}' en PATH`)
+    return
+  }
+
+  const args = (cmd === 'tectonic')
+    ? ['--keep-logs', '--keep-intermediates', base] // Tectonic maneja re-runs
+    : ['-interaction=nonstopmode', base]            // pdflatex
+
+  console.log(`[notebookgen] tmpdir: ${cwd}`)
+  console.log(`[notebookgen] engine: ${cmd} ${args.join(' ')}`)
+
+  const proc = spawn(cmd, args, { cwd, env: process.env })
+  proc.stdout.on('data', (d) => process.stdout.write(d))
+  proc.stderr.on('data', (d) => process.stderr.write(d))
+
+  proc.on('error', (err) => console.error(err))
+  proc.on('exit', (code, signal) => {
+    fs.access(outPDF, (err) => {
       if (err) {
-        return console.error('Not generated ' + code + ' : ' + signal)
-      }
-      if (iter === 0) {
-        const s = fs.createReadStream(outputFile)
-        s.pipe(ans)
-        s.on('close', function () {
-          tmpobj.removeCallback()
+        console.error(`Not generated ${code} : ${signal}`)
+        fs.access(outLOG, (e2) => {
+          if (!e2) console.error(`[notebookgen] Revisa el log: ${outLOG}`)
+          else console.error('[notebookgen] No se encontró LOG. ¿Falló muy temprano?')
         })
-      } else {
-        genpdf(ans, texPath, tmpobj, iter - 1)
+        return
       }
+      const s = fs.createReadStream(outPDF)
+      s.pipe(ans)
+      s.on('close', () => tmpobj.removeCallback())
     })
   })
 }
 
-function pdflatex (doc) {
+function buildWithEngine (doc, engine) {
   const tmpobj = tmp.dirSync({ unsafeCleanup: true })
   const texPath = path.join(tmpobj.name, '_notebook.tex')
 
@@ -85,48 +108,48 @@ function pdflatex (doc) {
   const input = fs.createWriteStream(texPath)
   input.end(doc)
   input.on('close', function () {
-    const iters = process.platform === 'win32' ? 2 : 1
-    genpdf(ans, texPath, tmpobj, iters)
+    compilePDF(ans, texPath, tmpobj, engine)
   })
 
   return ans
 }
 
-function normalizeUnixStyle (currentPath) {
-  if (os.type() === 'Windows_NT') {
-    return currentPath.replace(/\\/g, '/')
-  }
-  return currentPath
-}
-
-function templateParameter (parameter) {
-  return `\${${parameter}}`
+function replaceParams (template, params) {
+    return template.replace(/\$\{(author|initials|fontSize|columns|paper|image|title)\}/g,
+    (_, k) => (params[k] != null ? params[k] : ''))
 }
 
 module.exports = function (_path, options) {
+  options = options || {}
   options.output = options.output || './notebook.pdf'
   options.author = options.author || ''
   options.initials = options.initials || ''
+  options.engine = options.engine || 'tectonic' // 'tectonic' | 'pdflatex' | 'auto'
+  options.columns = options.columns || '2'
+  options.paper = options.paper || 'letterpaper'
+  let size = String(options.size || '10')
+  if (!/pt$/i.test(size)) size += 'pt'
 
-  if (!options.size.endsWith('pt')) options.size += 'pt'
+  let image = ''
   if (options.image) {
-    options.image = normalizeUnixStyle(path.resolve(options.image))
-    options.image = '\\centering{\\includegraphics[width=3.5cm]{' + options.image + '}}'
-  } else {
-    options.image = ''
+    image = '\\centering{\\includegraphics[width=3.5cm]{' +
+            normalizeUnixStyle(path.resolve(options.image)) + '}}'
   }
 
-  let template = fs.readFileSync(path.join(__dirname, 'template_header.tex')).toString()
-  template = template
-    .replace(templateParameter('author'), options.author)
-    .replace(templateParameter('initials'), options.initials)
-    .replace(templateParameter('fontSize'), options.size)
-    .replace(templateParameter('columns'), options.columns)
-    .replace(templateParameter('paper'), options.paper)
-    .replace(templateParameter('image'), options.image)
+  let template = fs.readFileSync(path.join(__dirname, 'template_header.tex'), 'utf8')
+  template = replaceParams(template, {
+    author: options.author,
+    initials: options.initials,
+    fontSize: size,
+    columns: options.columns,
+    paper: options.paper,
+    image,
+    title: options.title || 'Team notebook'
+  })
 
   template += walk(_path, 0)
-  template += '\\end{multicols}\n'
-  template += '\\end{document}'
-  pdflatex(template).pipe(fs.createWriteStream(options.output))
+  template += '\\end{multicols}\n\\end{document}'
+
+  buildWithEngine(template, options.engine).pipe(fs.createWriteStream(options.output))
 }
+

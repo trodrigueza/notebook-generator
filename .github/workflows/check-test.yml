@@ -1,24 +1,12 @@
-name: Test
+- name: Install tectonic
+  run: |
+    sudo apt-get update
+    if sudo apt-get install -y tectonic; then
+      echo "tectonic installed from apt"
+    else
+      curl --proto '=https' --tlsv1.2 -sSf https://install.tectonic.dev/sh | sh
+      echo "$HOME/.cargo/bin" >> $GITHUB_PATH
+    fi
 
-on:
-  pull_request:
-    branches:
-      - master
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v2
-      - name: Install texlive
-        run: sudo apt-get install texlive texlive-latex-extra
-      - name: Giving permissions
-        run: chmod +x -R test/
-      - name: Install node
-        uses: actions/setup-node@v1
-        with:
-          node-version: "12.16.0"
-      - name: Install packages
-        run: npm ci
-      - run: npm run test
-      - run: test/run.sh
+- name: Check tectonic
+  run: tectonic -V

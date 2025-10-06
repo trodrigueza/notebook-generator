@@ -14,6 +14,8 @@ options
   .option('-c --columns <amount>', 'number of columns is allowed 2, 3.', /^(2|3)$/i, '2')
   .option('-p --paper <size>', 'paper size is allowed letterpaper, a4paper, a5paper.', /^(letterpaper|a4paper|a5paper)$/i, 'letterpaper')
   .option('-I --image <source>', 'cover image to be added in the notebook.')
+  .option('-E, --engine <engine>', 'engine: tectonic|pdflatex|auto', 'tectonic')
+  .option('-t --title <title>', 'title for the notebook', 'Team notebook')
 
 options.parse(process.argv)
 

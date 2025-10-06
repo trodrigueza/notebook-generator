@@ -6,13 +6,17 @@
 
 This generator works in both Linux and Windows, so check how to install texlive in your OS.
 
-texlive for Linux:
+tectonic for macos
 
-    aptitude install texlive texlive-latex-extra
+    brew install tectonic
 
-texlive for Windows:
+tectonic for linux 
+    
+    sudo apt-get install tectonic 
 
-    download installer (install-tl-Windows.exe) from https://www.tug.org/texlive/acquire-netinstall.html
+tectonic for windows 
+    
+    use the official tectonic installer
 
 ## Install
 
